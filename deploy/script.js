@@ -228,7 +228,7 @@ const OBD_CORE_PROGRESS_SNAPSHOT = Object.freeze({
   recentMilestone: "対応PID在庫をネットワーク経路別に比較",
   scopeNote: "自動検証件数は実車確認済み車種数や完成率ではありません"
 });
-const APP_VERSION = "3.13.711";
+const APP_VERSION = "3.13.712";
 const APP_LAST_UPDATED = "2026-09-15";
 const OFFLINE_ASSET_MANIFEST = "offline-assets.json";
 const MY_GPT_URL = "https://chatgpt.com/g/g-6a0a54ba861481919e63d5e2b4bbbe8b-zheng-bei-xiang-tan-yong-gpt";
@@ -18661,6 +18661,7 @@ function getFocusedDiagnosisGraph(plan) {
       ]
     },
     pairedPriority: { title: "両INFに該当する優先診断表を照合", text: "車台・製造時期に合う国内修理書の表で両INFの組合せを照合し、指定された先行系統と出典の版・ページを記録してください。先行系統が特定できない場合は保留します。", measurements: ["国内優先表の版・ページと適用条件"], options: [] },
+    pairedFirstCheck: { title: "国内表で指定された系統の初手", text: "その系統の手順から最初の点検項目、基準と測定条件、結果ごとの進み先を転記してください。取得済みの測定結果があれば、同じ手順に記録できます。", measurements: ["資料指定の最初の点検項目"], options: [] },
     pairedTiming: { title: "発生順は未確定", text: "各ECUの記録ID、時刻、現在／履歴を元の保存データで照合してください。取得できない項目とコード名を手順書に残せます。", measurements: [], options: [] },
     start: { title: "詳細コードと保存記録を整理", text: (plan.subcode ? `入力詳細コード：${formatDtcReference(plan.code, plan.subcode)}（ユーザー申告・実車未検証）。` : "INFは未入力です。") + "入力コードのINF、検出ECU、現在／履歴、フリーズフレームを記録します。P0A94とP324Eの両方が実際に記録されていれば双方を残します。片方の入力から他方の発生を推定しません。", measurements: ["INF・同時DTC・保存済み発生記録"], procedure: { phase: "遮断前の記録確認", tool: "メーカー固有の詳細コードに対応する診断機", condition: "コード消去前。記録確認のための強制駆動・再現走行はしない", point: "ハイブリッド制御のDTC詳細・保存済みフリーズフレーム", standard: "数値による良否判定ではなく診断経路の選択情報", stop: "INF未取得なら部品判定を保留" }, options: [["両コードが保存記録にある：併記する", "pairedRecords"], ["記録を整理した：必要資料を確認", "applicability"]] },
     applicability: { title: "車両と診断経路を照合", text: "車台番号・製造時期・インバーター識別情報と、国内修理書のDTC＋INF経路を照合します。米国資料の部品修理を国内の供給範囲へ転用しません。一式供給であることと本体故障の証明は別です。", measurements: ["該当修理書の版・ページ・INF・対象部品番号"], procedure: { phase: "資料準備", condition: "車種適合はアプリでは未検証", standard: "車両・INFが一致する国内診断経路", stop: "一致する資料がなければ実作業の案内を保留" }, options: getZvw30ReferenceOptions(plan) },
@@ -18759,6 +18760,19 @@ function getPairedRecordNextCheck(observation = {}) {
   return { key: null, text: "次に確認する記録：記入した両コードの元表示を照合し、発生順が不明ならその状態を保存してください。優先診断の指定は車両に合う国内修理書で確認します。" };
 }
 
+function getPairedPriorityReview(records, observation = {}) {
+  const missing = getPairedRecordNextCheck(records);
+  if (missing.key?.endsWith("Inf")) return { ready: false, text: "優先診断は保留。前の画面で両コードのINFを確認してください。 " + missing.text };
+  const hasRecord = key => {
+    const value = String(observation["measurement_" + key] || "").normalize("NFKC").trim();
+    return value && !/^(?:未取得|未記録|未確認|未入力|不明|未対応|表示なし|なし|n\/?a|unknown|[-—?]+)$/i.test(value);
+  };
+  if (!hasRecord("prioritySource")) return { ready: false, text: "優先診断は保留。両INFを照合した国内修理書の版・表またはページを記入してください。" };
+  if (!hasRecord("priorityApplication")) return { ready: false, text: "優先診断は保留。その表が対象車両と両INFに適用される条件を記入してください。" };
+  if (!["P0A94", "P324E"].includes(observation.priorityCode)) return { ready: false, text: "優先診断は保留。表に先行指定があれば該当するコードを選んでください。" };
+  return { ready: true, text: "国内表からの転記（利用者記録）：" + observation.priorityCode + "を先に確認。" };
+}
+
 function getFocusedMeasurementFields(plan, nodeId = plan.nodeId) {
   if (plan.selected !== "zvw30-inverter-preparation") return [];
   if (nodeId === "pairedRecords") {
@@ -18778,6 +18792,14 @@ function getFocusedMeasurementFields(plan, nodeId = plan.nodeId) {
     ];
   }
   const fields = {
+    pairedPriority: [
+      ["prioritySource", "国内修理書の版・表またはページ", "後から同じ指示を確認できる資料名・版と掲載箇所"],
+      ["priorityApplication", "対象車両と両INFの適用条件", "車台・製造時期・詳細コードなど、照合した適用条件"]
+    ],
+    pairedFirstCheck: [
+      ["priorityCheck", "先行系統の最初の点検項目", "資料にある点検名と、診断機の表示項目またはテスターの測定対象"],
+      ["priorityBranches", "点検結果ごとの次の手順", "資料指定の判定条件と、それぞれの結果で進む手順番号"]
+    ],
     p324eWiring: [
       ["isolation", "安全処置・指定点0 V確認の記録", "確認者、日時、指定測定点、測定器、表示値。未確認なら空欄"],
       ["connector", "コネクター接続・切離条件の記録", "接続状態、A59とIGCTリレーの切離、端子図の照合状況"],
@@ -18934,6 +18956,12 @@ function renderFocusedDiagnosis(result) {
   if (!plan.selected) plan.routes.forEach((item) => button(header, item.title, () => { plan.selected = item.id; plan.nodeId = "start"; plan.history = []; plan.observation = {}; }));
   if (plan.history.length) add("選択した結果（今回の画面内のみ）", plan.history.map((entry) => entry.label).join(" → "), "start");
   const content = add(node.title, node.text);
+  if (plan.nodeId === "pairedFirstCheck") {
+    const selected = plan.history.find(entry => entry.nodeId === "pairedPriority")?.observation;
+    const source = document.createElement("p");
+    source.textContent = "先行コード（利用者照合）：" + selected.priorityCode + " ／ 出典：" + selected.measurement_prioritySource;
+    content.appendChild(source);
+  }
   if (plan.nodeId === "pairedPriority" || plan.nodeId === "pairedTiming") {
     const records = plan.history.find(entry => entry.nodeId === "pairedRecords");
     if (records) {
@@ -18959,6 +18987,9 @@ function renderFocusedDiagnosis(result) {
       const comparison = savedComparison() ? document.createElement("p") : null;
       const wiringStatus = wiringReview() ? document.createElement("p") : null;
       const paired = plan.nodeId === "pairedRecords";
+      const priority = plan.nodeId === "pairedPriority";
+      const pairRecords = priority && plan.history.find(entry => entry.nodeId === "pairedRecords")?.observation;
+      let firstCheck;
       const pairedFields = new Map();
       const jump = paired ? document.createElement("button") : null;
       if (jump) {
@@ -18975,6 +19006,11 @@ function renderFocusedDiagnosis(result) {
           status.textContent = nextCheck.text;
           jump.hidden = !nextCheck.key;
         }
+        if (priority) {
+          const review = getPairedPriorityReview(pairRecords, plan.observation);
+          status.textContent = review.text;
+          firstCheck.hidden = !review.ready;
+        }
         if (comparison) {
           const reference = savedComparison();
           comparison.textContent = reference.text;
@@ -18983,6 +19019,21 @@ function renderFocusedDiagnosis(result) {
         if (wiringStatus) wiringStatus.textContent = wiringReview();
       };
       content.appendChild(status);
+      if (priority) {
+        const label = document.createElement("label");
+        label.textContent = "国内表が指定する先行コード";
+        const select = document.createElement("select");
+        select.id = "pairedPriorityCode";
+        label.htmlFor = select.id;
+        select.add(new Option("未確認・先行指定を特定できず", ""));
+        for (const code of ["P0A94", "P324E"]) select.add(new Option(code, code));
+        select.value = plan.observation.priorityCode || "";
+        select.addEventListener("change", () => {
+          plan.observation.priorityCode = select.value;
+          update();
+        });
+        content.append(label, select);
+      }
       if (jump) content.appendChild(jump);
       if (wiringStatus) {
         wiringStatus.setAttribute("role", "status");
@@ -19012,6 +19063,13 @@ function renderFocusedDiagnosis(result) {
           : " 手順6へ進む前提と併発DTCを照合し、同一のP0A94-587保存記録のVB・VLを選択した");
         comparison.setAttribute("role", "status");
         content.append(label, comparison);
+      }
+      if (priority) {
+        firstCheck = button(content, "指定された系統の最初の点検を記録", () => {
+          plan.history.push({ nodeId: plan.nodeId, label: plan.observation.priorityCode + "の初手を記録", observation: { ...plan.observation } });
+          plan.nodeId = "pairedFirstCheck";
+          plan.observation = {};
+        });
       }
       update();
     }
@@ -19090,12 +19148,19 @@ function buildFocusedDiagnosisWorksheet(plan) {
       if (comparison) lines.push(comparison.text);
       const wiringReview = getP324eHarnessReview(plan, entry.nodeId, entry.observation);
       if (wiringReview) lines.push(wiringReview);
+      if (entry.nodeId === "pairedPriority") {
+        lines.push("先行コード欄（利用者選択）：" + (entry.observation?.priorityCode || "未確認"));
+        lines.push(getPairedPriorityReview(pairedEntry?.observation, entry.observation).text);
+      }
       lines.push("");
     }
   });
   const reference = getSavedVoltageComparison(plan, plan.nodeId, plan.observation);
   const next = graph[plan.nodeId].options.filter(([, target]) => target !== "p0a94Blocks" || !reference || reference.compareBlocks);
   lines.push("次の選択肢：", ...next.map(([label, target]) => `${label} → ${graph[target].title}`));
+  if (plan.nodeId === "pairedPriority" && getPairedPriorityReview(pairedEntry?.observation, plan.observation).ready) {
+    lines.push("指定された系統の最初の点検を記録 → " + graph.pairedFirstCheck.title);
+  }
   if (route?.id === "workflow-catalyst-p0420-p0430") lines.push("一般診断の参考：https://www.walkerexhaust.com/support/tech-tips/diagnosing-catalytic-converter-issues.html");
   else lines.push(`登録手順の出典：${route?.workflow?.source || "登録済み症状フロー／個別手順未登録"}`);
   return lines.join("\n");
