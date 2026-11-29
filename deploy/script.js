@@ -228,7 +228,7 @@ const OBD_CORE_PROGRESS_SNAPSHOT = Object.freeze({
   recentMilestone: "対応PID在庫をネットワーク経路別に比較",
   scopeNote: "自動検証件数は実車確認済み車種数や完成率ではありません"
 });
-const APP_VERSION = "3.13.712";
+const APP_VERSION = "3.13.713";
 const APP_LAST_UPDATED = "2026-09-15";
 const OFFLINE_ASSET_MANIFEST = "offline-assets.json";
 const MY_GPT_URL = "https://chatgpt.com/g/g-6a0a54ba861481919e63d5e2b4bbbe8b-zheng-bei-xiang-tan-yong-gpt";
@@ -18734,6 +18734,11 @@ function applyFocusedDiagnosis(result) {
   return result;
 }
 
+function hasFocusedRecord(value) {
+  const raw = String(value ?? "").normalize("NFKC").trim();
+  return raw.length > 0 && !/^(?:未取得|未記録|未確認|未入力|未測定|未実施|不明|未対応|表示なし|記録なし|なし|n\/?a|unknown|[-—?]+)$/i.test(raw);
+}
+
 function getPairedRecordNextCheck(observation = {}) {
   // Review both codes at each step. This order is for collecting records only.
   const stages = [
@@ -18742,7 +18747,6 @@ function getPairedRecordNextCheck(observation = {}) {
     ["Frame", "のフリーズフレームで、記録IDまたは取得時刻を確認してください。"],
     ["Order", "の保存記録で、Occurrence Orderの表示と取得時点を確認してください。表示がなければ発生順は不明として保存できます。"]
   ];
-  const unavailable = /^(?:未取得|未記録|未確認|未入力|不明|未対応|表示なし|なし|n\/?a|unknown|[-—?]+)$/i;
   for (const [suffix, instruction] of stages) {
     const missing = [];
     for (const code of ["P0A94", "P324E"]) {
@@ -18751,7 +18755,7 @@ function getPairedRecordNextCheck(observation = {}) {
       // Match the recorded Toyota INF or same-parent DTC + INF, never a parent code alone.
       const infPattern = new RegExp("^(?:" + code + "[-:]\\s*)?(?:INF\\s*[:=]?\\s*)?[0-9]{1,4}$", "i");
       const uncertainInf = suffix === "Inf" && !raw.split(/\s*[,、;／/・\n]\s*/u).every(part => infPattern.test(part));
-      if (!raw || unavailable.test(raw) || uncertainInf) missing.push({ code, key });
+      if (!hasFocusedRecord(raw) || uncertainInf) missing.push({ code, key });
     }
     if (missing.length) {
       return { key: missing[0].key, text: "次に確認する記録：" + missing.map(item => item.code).join("・") + instruction };
@@ -18763,14 +18767,22 @@ function getPairedRecordNextCheck(observation = {}) {
 function getPairedPriorityReview(records, observation = {}) {
   const missing = getPairedRecordNextCheck(records);
   if (missing.key?.endsWith("Inf")) return { ready: false, text: "優先診断は保留。前の画面で両コードのINFを確認してください。 " + missing.text };
-  const hasRecord = key => {
-    const value = String(observation["measurement_" + key] || "").normalize("NFKC").trim();
-    return value && !/^(?:未取得|未記録|未確認|未入力|不明|未対応|表示なし|なし|n\/?a|unknown|[-—?]+)$/i.test(value);
-  };
+  const hasRecord = key => hasFocusedRecord(observation["measurement_" + key]);
   if (!hasRecord("prioritySource")) return { ready: false, text: "優先診断は保留。両INFを照合した国内修理書の版・表またはページを記入してください。" };
   if (!hasRecord("priorityApplication")) return { ready: false, text: "優先診断は保留。その表が対象車両と両INFに適用される条件を記入してください。" };
   if (!["P0A94", "P324E"].includes(observation.priorityCode)) return { ready: false, text: "優先診断は保留。表に先行指定があれば該当するコードを選んでください。" };
   return { ready: true, text: "国内表からの転記（利用者記録）：" + observation.priorityCode + "を先に確認。" };
+}
+
+function getPairedFirstCheckHint(observation = {}) {
+  const item = observation.measurement_priorityCheck?.trim();
+  if (!hasFocusedRecord(item)) return "先行系統の手順で、最初に見るモニター項目または測定対象を特定してください。";
+  const prefix = "点検項目（転記）：" + item + "。";
+  if (!hasFocusedRecord(observation.reference)) return prefix + "この項目に適用する測定条件・基準値と単位を資料で確認してください。";
+  if (!hasFocusedRecord(observation.actual)) return prefix + "指定条件で取得した実測記録を照合してください。測定結果は未確認です。";
+  if (!hasFocusedRecord(observation.measurement_priorityBranches)) return prefix + "記録した実測値を基準と照合するため、結果ごとの進み先を資料で確認してください。";
+  return prefix + "記録値「" + observation.actual.trim() + "」を基準「" + observation.reference.trim() +
+    "」と照合してください。結果別の進み先（転記）：" + observation.measurement_priorityBranches.trim();
 }
 
 function getFocusedMeasurementFields(plan, nodeId = plan.nodeId) {
@@ -18831,7 +18843,7 @@ function getP324eHarnessReview(plan, nodeId, observation = {}) {
       plan.subcode !== "788" || nodeId !== "p324eWiring") return "";
   const prefix = "P324E-788単独・配線記録の参考照合（国内適合未検証）。";
   const safety = plan.history.find(entry => entry.nodeId === "p324eSafety")?.observation;
-  if (!safety?.reference?.trim() || !safety.actual?.trim()) {
+  if (!hasFocusedRecord(safety?.reference) || !hasFocusedRecord(safety?.actual)) {
     return prefix + "照合保留。安全処置の段階で、適用資料と指定点0 Vの確認記録を記入してください。";
   }
   const pending = [];
@@ -18887,12 +18899,17 @@ function getSavedVoltageComparison(plan, nodeId, observation = {}) {
   if (nodeId !== "p0a94Frame") return null;
   const prefix = "海外修理資料・手順6との参考照合（国内適合未確認）。";
   const result = (message, compareBlocks = false) => ({ text: prefix + message, compareBlocks });
-  if (!observation.frameConfirmed || !observation.measurement_record?.trim()) {
+  if (!observation.frameConfirmed || !hasFocusedRecord(observation.measurement_record)) {
     return result("照合保留。同一発生記録の識別情報を記入し、取得条件を確認してください。");
   }
   const vb = readSavedVolts(observation.measurement_vb);
   const vl = readSavedVolts(observation.measurement_vl);
-  if (vb === null || vl === null) return result("照合保留。保存時VB・VLをV単位の数値で記録してください。");
+  if (vb === null || vl === null) {
+    const missing = [];
+    if (vb === null) missing.push("Power Resource VB");
+    if (vl === null) missing.push("VL-Voltage before Boosting");
+    return result("照合保留。同一フリーズフレームの " + missing.join(" と ") + " の表示値をV単位で確認してください。");
+  }
   const vbOutside = vb < 160 || vb > 285;
   const vlOutside = vl < 160 || vl > 285;
   const values = `VB ${vb} V（${vbOutside ? "範囲外" : "範囲内"}）、VL ${vl} V（${vlOutside ? "範囲外" : "範囲内"}）。`;
@@ -18979,6 +18996,7 @@ function renderFocusedDiagnosis(result) {
   let blockComparisonButton;
   const savedComparison = () => getSavedVoltageComparison(plan, plan.nodeId, plan.observation);
   if (plan.selected) {
+    let refreshFirstCheck;
     const measurements = getFocusedMeasurementFields(plan);
     if (measurements.length) {
       const status = document.createElement("p");
@@ -19011,6 +19029,7 @@ function renderFocusedDiagnosis(result) {
           status.textContent = review.text;
           firstCheck.hidden = !review.ready;
         }
+        if (refreshFirstCheck) refreshFirstCheck();
         if (comparison) {
           const reference = savedComparison();
           comparison.textContent = reference.text;
@@ -19019,6 +19038,9 @@ function renderFocusedDiagnosis(result) {
         if (wiringStatus) wiringStatus.textContent = wiringReview();
       };
       content.appendChild(status);
+      if (plan.nodeId === "pairedFirstCheck") {
+        refreshFirstCheck = () => { status.textContent = getPairedFirstCheckHint(plan.observation); };
+      }
       if (priority) {
         const label = document.createElement("label");
         label.textContent = "国内表が指定する先行コード";
@@ -19084,7 +19106,10 @@ function renderFocusedDiagnosis(result) {
       field.maxLength = 3000;
       field.placeholder = placeholder;
       field.value = plan.observation[key] || "";
-      field.addEventListener("input", () => { plan.observation[key] = field.value; });
+      field.addEventListener("input", () => {
+        plan.observation[key] = field.value;
+        if (refreshFirstCheck) refreshFirstCheck();
+      });
       label.appendChild(field);
       content.appendChild(label);
     }
@@ -19130,8 +19155,22 @@ function buildFocusedDiagnosisWorksheet(plan) {
       const inf = pairedEntry.observation?.["measurement_" + code + "Inf"]?.trim();
       lines.push(`${code}　INF：${inf || "未記録"}`);
     }
-    lines.push(getPairedRecordNextCheck(pairedEntry.observation).text, "");
+    lines.push("");
   }
+  const currentComparison = getSavedVoltageComparison(plan, plan.nodeId, plan.observation);
+  let nextCheck = currentComparison?.text || getP324eHarnessReview(plan, plan.nodeId, plan.observation);
+  if (pairedEntry) {
+    if (plan.nodeId === "pairedFirstCheck") {
+      const priority = entries.find(entry => entry.nodeId === "pairedPriority")?.observation;
+      nextCheck = getPairedPriorityReview(pairedEntry.observation, priority).text + "\n出典（転記）：" +
+        (priority?.measurement_prioritySource || "未記録") + "\n" + getPairedFirstCheckHint(plan.observation);
+    } else if (plan.nodeId === "pairedPriority") {
+      nextCheck = getPairedPriorityReview(pairedEntry.observation, plan.observation).text;
+    } else if (plan.nodeId === "pairedTiming" || plan.nodeId === "pairedRecords") {
+      nextCheck = getPairedRecordNextCheck(pairedEntry.observation).text;
+    }
+  }
+  if (nextCheck) lines.push("今回の到達点：" + graph[plan.nodeId].title, nextCheck, "");
   lines.push(`経路選定の根拠・適用状況：${plan.reason || "未記録"}`, "");
   entries.forEach((entry, index) => {
     const node = graph[entry.nodeId];
@@ -19148,6 +19187,9 @@ function buildFocusedDiagnosisWorksheet(plan) {
       if (comparison) lines.push(comparison.text);
       const wiringReview = getP324eHarnessReview(plan, entry.nodeId, entry.observation);
       if (wiringReview) lines.push(wiringReview);
+      if (entry.nodeId === "pairedRecords" && entry.nodeId !== plan.nodeId) {
+        lines.push("併記時点の案内：" + getPairedRecordNextCheck(entry.observation).text);
+      }
       if (entry.nodeId === "pairedPriority") {
         lines.push("先行コード欄（利用者選択）：" + (entry.observation?.priorityCode || "未確認"));
         lines.push(getPairedPriorityReview(pairedEntry?.observation, entry.observation).text);
@@ -19155,9 +19197,8 @@ function buildFocusedDiagnosisWorksheet(plan) {
       lines.push("");
     }
   });
-  const reference = getSavedVoltageComparison(plan, plan.nodeId, plan.observation);
-  const next = graph[plan.nodeId].options.filter(([, target]) => target !== "p0a94Blocks" || !reference || reference.compareBlocks);
-  lines.push("次の選択肢：", ...next.map(([label, target]) => `${label} → ${graph[target].title}`));
+  const next = graph[plan.nodeId].options.filter(([, target]) => target !== "p0a94Blocks" || !currentComparison || currentComparison.compareBlocks);
+  if (next.length) lines.push("次の選択肢：", ...next.map(([label, target]) => `${label} → ${graph[target].title}`));
   if (plan.nodeId === "pairedPriority" && getPairedPriorityReview(pairedEntry?.observation, plan.observation).ready) {
     lines.push("指定された系統の最初の点検を記録 → " + graph.pairedFirstCheck.title);
   }

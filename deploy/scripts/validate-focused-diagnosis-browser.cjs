@@ -227,9 +227,21 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     const check = flow.getByLabel('先行系統の最初の点検項目',{exact:true});
     assert.equal(await check.inputValue(),'');
     await check.fill(selected+'用の模擬点検');
+    const hint = flow.getByRole('status').filter({hasText:'点検項目（転記）'});
+    const actual = flow.getByLabel('実測値・単位・測定条件',{exact:true});
+    assert.match(await hint.innerText(),/基準値と単位を資料で確認/);
+    await flow.getByLabel('この車両の基準値・単位・出典',{exact:true}).fill('模擬条件・基準A');
+    await actual.fill('未測定');
+    assert.match(await hint.innerText(),/測定結果は未確認/);
+    await actual.fill('模擬記録X');
+    assert.match(await hint.innerText(),/結果ごとの進み先を資料で確認/);
     await flow.getByLabel('点検結果ごとの次の手順',{exact:true}).fill('模擬分岐B');
     const [exported] = await Promise.all([page.waitForEvent('download'),go('診断手順書の下書きを保存')]);
     const draft = fs.readFileSync(await exported.path(),'utf8');
+    const summary = draft.split('経路選定の根拠・適用状況')[0];
+    assert(summary.includes(await hint.innerText()));
+    assert(summary.includes(selected+'を先に確認') && summary.includes('模擬版・表A'));
+    assert(!summary.includes('次に確認する記録：'));
     for (const expected of ['模擬版・表A','模擬車台・両INFの照合例',selected+'を先に確認',selected+'用の模擬点検','模擬分岐B']) assert(draft.includes(expected));
     await go('一つ前の確認に戻る');
     assert.equal(await priorityCode.inputValue(),selected);
@@ -274,7 +286,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert((await page.evaluate(()=>buildFocusedDiagnosisWorksheet(flowChart.focusedDiagnosisResult.focusedDiagnosis))).includes(message));
   }
   await back(); await back();
-  await flow.getByLabel('実測値・単位・測定条件',{exact:true}).fill('   ');
+  await flow.getByLabel('実測値・単位・測定条件',{exact:true}).fill('未確認');
   await go('指定点の0 Vと適用資料を記録で確認した');
   await go('接続は良好・指定の切離条件で得た抵抗記録あり');
   await fillHarness(bLine,'1 Ω');
@@ -294,16 +306,20 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   await vb.fill('220'); await vl.fill('159.9');
   assert.match(await comparison.innerText(),/照合保留/);
   await confirmFrame.check();
+  const recordId = flow.getByLabel('フリーズフレームの識別情報',{exact:true});
+  await recordId.fill('記録なし');
+  assert.match(await comparison.innerText(),/照合保留。同一発生記録の識別情報/);
+  await recordId.fill('架空記録 TEST-A');
   for (const [b,l,expected] of [
     ['220','159.9','次の照合先はインバーター側'],['285.1','160','次の照合先はバッテリースマートユニット側'],
     ['１６０ Ｖ','285','次の確認は同じ発生記録の全ブロック'],['0','286','次の確認は同じ発生記録の全ブロック'],
-    ['','160','照合保留'],['220','OL','照合保留'],['220 mV','160','照合保留']
+    ['','160','Power Resource VB の表示値'],['220','OL','VL-Voltage before Boosting の表示値'],['220 mV','160','Power Resource VB の表示値']
   ]) {
     await vb.fill(b); await vl.fill(l);
     assert((await comparison.innerText()).includes(expected));
     assert.equal(await flow.getByRole('button',{name:/次段のブロック電圧比較/}).count(),expected.startsWith('次の確認') ? 1 : 0);
     const worksheet = await page.evaluate(()=>buildFocusedDiagnosisWorksheet(flowChart.focusedDiagnosisResult.focusedDiagnosis));
-    assert(worksheet.includes(await comparison.innerText()));
+    assert(worksheet.split('経路選定の根拠・適用状況')[0].includes(await comparison.innerText()));
   }
   await vb.fill('251.4'); await vl.fill('251.4');
   await flow.getByRole('button',{name:/次段のブロック電圧比較/}).click();
